@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>ホテル招待チャット動画</title>
+<style>
+  @font-face{font-family:JP;font-weight:400;src:url(assets/fonts/noto-sans-jp-latin-400-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+2013-2014,U+2022,U+20AC}
+  @font-face{font-family:JP;font-weight:700;src:url(assets/fonts/noto-sans-jp-latin-700-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+2013-2014,U+2022,U+20AC}
+  @font-face{font-family:JP;font-weight:900;src:url(assets/fonts/noto-sans-jp-latin-900-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+2013-2014,U+2022,U+20AC}
+  @font-face{font-family:JP;font-weight:400;src:url(assets/fonts/noto-sans-jp-japanese-400-normal.woff2) format('woff2');unicode-range:U+2018-201F,U+2026,U+3000-30FF,U+4E00-9FFF,U+FF00-FFEF}
+  @font-face{font-family:JP;font-weight:700;src:url(assets/fonts/noto-sans-jp-japanese-700-normal.woff2) format('woff2');unicode-range:U+2018-201F,U+2026,U+3000-30FF,U+4E00-9FFF,U+FF00-FFEF}
+  @font-face{font-family:JP;font-weight:900;src:url(assets/fonts/noto-sans-jp-japanese-900-normal.woff2) format('woff2');unicode-range:U+2018-201F,U+2026,U+3000-30FF,U+4E00-9FFF,U+FF00-FFEF}
+  html,body{margin:0;background:#111;}
+  body{display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px;color:#eee;font:14px sans-serif}
+  canvas{width:360px;height:640px;box-shadow:0 0 0 1px #333}
+  body.capture{padding:0;gap:0} body.capture canvas{width:1080px;height:1920px;box-shadow:none} body.capture #ui{display:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<div id="ui"><button id="play">▶ 再生 / 一時停止</button> <span id="tc">0.00</span>s</div>
+<script>
+// ===================== 設定（ここを書き換えれば名前やセリフを変えられます） =====================
+const CFG = {
+  friend: 'Carlos 🇲🇽',
+  initial: 'C',
+  clock: '16:23',
+  date: '12月11日 金曜日',
+};
+const PHOTOS = {
+  living:  'assets/room_living.jpg',
+  sofabed: 'assets/room_sofa_bed.jpg',
+  tv:      'assets/room_tv.jpg',
+  closeup: 'assets/room_closeup.jpg',
+};
+// リアクションを挟む位置（秒）。render.js がここでパート分割します
+const CUTS = [10.0, 15.5, 22.5, 28.0];
+const DURATION = 33.0;
+
+// 吹き出し： at = 届く時刻(秒)。at<0 はチャットを開いた時点で既にある
+const MSGS = [
+  {side:'in', type:'text', text:'¡¡AMIGO!! 🇲🇽', at:-1, ts:'16:22'},
+  {side:'in', type:'text', text:'いま日本に来てるよ！！', at:-1, ts:'16:22'},
+  {side:'in', type:'text', text:'ちょっと聞いて！！！', at:-1, ts:'16:22'},
+  {side:'in', type:'text', text:'すごいホテルに泊まってる😱', at:-1, ts:'16:22'},
+  {side:'in', type:'text', text:'部屋がめちゃくちゃ広いの！！', at:4.8, ts:'16:23'},
+  {side:'in', type:'photo', img:'living', caption:'¡¡Mira!! 見て見て👀', at:5.5, load:0.9, ts:'16:23'},
+  {side:'in', type:'text', text:'リビングだけでこの広さ…🛋️', at:11.0, ts:'16:23'},
+  {side:'in', type:'photo', img:'sofabed', caption:'ソファの奥にベッドも！🛏️', at:11.5, load:0.8, ts:'16:23'},
+  {side:'in', type:'photo', img:'tv', caption:'テレビもデカい📺 ¡Qué bonito!', at:16.0, load:0.7, ts:'16:24'},
+  {side:'in', type:'photo', img:'closeup', caption:'和の雰囲気、最高すぎる…✨', at:17.3, load:0.7, ts:'16:24'},
+  {side:'in', type:'text', text:'今すぐ来て！！！', at:23.4, ts:'16:24'},
+  {side:'in', type:'text', text:'¡¡VEN AHORA!! 🇲🇽', at:23.8, ts:'16:24'},
+  {side:'in', type:'text', text:'はやくはやく🏃💨', at:24.2, ts:'16:24'},
+  {side:'in', type:'loc', at:24.7, ts:'16:24'},
+  {side:'in', type:'text', text:'来て来て来て来て来て\n来て来て来て来て来て', at:25.4, ts:'16:25', shake:true},
+  {side:'in', type:'text', text:'来ないと泣く😭😭', at:25.9, ts:'16:25'},
+  {side:'out', type:'text', text:'今から行く！！🏃‍♂️', at:29.1, read:29.6, ts:'16:25'},
+  {side:'in', type:'text', text:'¡¡SÍ!! 待ってる🥳🎉', at:30.3, ts:'16:25'},
+  {side:'in', type:'text', text:'着いたら連絡して！📱', at:30.9, ts:'16:25'},
+];
+// ロック画面の通知（先頭4件のメッセージ）
+const NOTIFS = [0.5, 1.1, 1.7, 2.3];
+// ヘッダーの「入力中…」「写真を送信中…」表示区間
+const STATUS = [
+  {a:4.0, b:4.8, s:'入力中…'}, {a:5.1, b:6.4, s:'写真を送信中…'},
+  {a:10.4, b:11.0, s:'入力中…'}, {a:11.2, b:12.3, s:'写真を送信中…'},
+  {a:15.7, b:18.0, s:'写真を送信中…'},
+  {a:22.9, b:23.4, s:'入力中…'}, {a:24.0, b:25.9, s:'入力中…'},
+  {a:29.7, b:30.3, s:'入力中…'}, {a:30.4, b:30.9, s:'入力中…'},
+];
+// 写真ビューア（タップして全画面表示）: idx は MSGS の写真の番号
+const VIEWER = [
+  {tap:7.3, open:7.4, close:10.0, shots:[{m:5, from:7.4}]},
+  {tap:12.9, open:13.0, close:15.5, shots:[{m:7, from:13.0}]},
+  {tap:18.5, open:18.6, close:22.5, shots:[{m:8, from:18.6}, {m:9, from:20.4}]},
+];
+// 自分の入力欄タイピング
+const TYPING = {a:28.2, b:29.0, text:'今から行く！！🏃‍♂️', send:29.1};
+// ============================================================================
+
+const W = 360, H = 640, S = 3;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const eOut = t => 1 - Math.pow(1 - t, 3);
+const eInOut = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const eBack = t => { const c1 = 1.9, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+const F = (w, s) => `${w} ${s}px JP, "Noto Color Emoji", sans-serif`;
+const seger = new Intl.Segmenter('ja', {granularity: 'grapheme'});
+const graphemes = s => Array.from(seger.segment(s), x => x.segment);
+
+// 色
+const C = {
+  green: '#008069', greenDark: '#00705c', accent: '#00A884', bg: '#EFE7DE',
+  inB: '#FFFFFF', outB: '#D9FDD3', text: '#111B21', sub: '#667781', tick: '#53BDEB',
+};
+
+// レイアウト定数（論理px 360x640）
+const STATUS_H = 28, HEAD_H = 56, BODY_TOP = STATUS_H + HEAD_H, INPUT_Y = 586, BODY_BOT = 580;
+const BODY_H = BODY_BOT - BODY_TOP;
+const MAXW = 262, PADX = 9, PADT = 6, PADB = 7, LH = 21, FS = 15.5;
+const PHOTO_W = 248, PHOTO_H = 300;
+
+const imgs = {};
+function loadImg(k, src) { return new Promise(r => { const i = new Image(); i.onload = () => { imgs[k] = i; r(); }; i.src = src; }); }
+
+function wrap(text, maxW) {
+  const lines = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (const g of graphemes(para)) {
+      const test = line + g;
+      if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = g; } else line = test;
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+// ---------- メッセージのレイアウト計算 ----------
+function layout() {
+  let y = 46, prev = null;
+  MSGS.forEach((m, i) => {
+    ctx.font = F(400, 11); const tsW = ctx.measureText(m.ts).width + (m.side === 'out' ? 20 : 0);
+    ctx.font = F(400, FS);
+    m.tail = !prev || prev.side !== m.side;
+    y += prev ? (m.tail ? 10 : 3) : 0;
+    if (m.type === 'text') {
+      m.lines = wrap(m.text, MAXW - PADX * 2);
+      const widths = m.lines.map(l => ctx.measureText(l).width);
+      const maxL = Math.max(...widths), last = widths[widths.length - 1];
+      const tsBlock = tsW + 10;
+      if (last + tsBlock <= MAXW - PADX * 2) { m.w = Math.max(maxL, last + tsBlock) + PADX * 2; m.h = m.lines.length * LH + PADT + PADB; }
+      else { m.w = Math.max(maxL, tsBlock) + PADX * 2; m.h = m.lines.length * LH + 15 + PADT + PADB; }
+    } else if (m.type === 'photo') {
+      m.w = PHOTO_W + 6;
+      m.lines = m.caption ? wrap(m.caption, m.w - PADX * 2) : [];
+      m.h = 3 + PHOTO_H + (m.lines.length ? 5 + m.lines.length * LH + 16 : 3);
+    } else if (m.type === 'loc') {
+      m.w = PHOTO_W + 6; m.h = 3 + 130 + 8 + 20 + 19 + 16;
+    }
+    m.x = m.side === 'in' ? 12 : W - 12 - m.w;
+    m.y = y; y += m.h; prev = m;
+  });
+  MSGS.forEach((m, i) => { m.target = Math.max(0, m.y + m.h + 10 - BODY_H); });
+}
+
+function scrollAt(t) {
+  let base = 0, s = 0, prevT = 0;
+  MSGS.forEach(m => {
+    if (m.at < 0) { base = m.target; prevT = m.target; return; }
+    s += (m.target - prevT) * eOut(seg(t, m.at, m.at + 0.35));
+    prevT = m.target;
+  });
+  return base + s;
+}
+
+// ---------- 背景の事前描画 ----------
+function rng(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+const chatBG = document.createElement('canvas');
+const lockBG = document.createElement('canvas');
+function prerender() {
+  chatBG.width = W * S; chatBG.height = H * S;
+  const g = chatBG.getContext('2d'); g.scale(S, S);
+  g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+  const r = rng(7); g.strokeStyle = 'rgba(120,100,80,0.10)'; g.lineWidth = 1.2; g.lineCap = 'round';
+  for (let i = 0; i < 140; i++) {
+    const x = r() * W, y = r() * H, s = 6 + r() * 7, k = Math.floor(r() * 5);
+    g.save(); g.translate(x, y); g.rotate(r() * 6.28); g.beginPath();
+    if (k === 0) g.arc(0, 0, s * .6, 0, 6.28);
+    else if (k === 1) { for (let j = 0; j < 5; j++) { const a = j * 1.2566; g.lineTo(Math.cos(a) * s * .7, Math.sin(a) * s * .7); g.lineTo(Math.cos(a + .628) * s * .3, Math.sin(a + .628) * s * .3); } g.closePath(); }
+    else if (k === 2) { g.moveTo(-s * .5, 0); g.quadraticCurveTo(0, -s, s * .5, 0); g.quadraticCurveTo(0, s, -s * .5, 0); }
+    else if (k === 3) { g.moveTo(0, s * .4); g.bezierCurveTo(-s * .8, -s * .2, -s * .3, -s * .7, 0, -s * .25); g.bezierCurveTo(s * .3, -s * .7, s * .8, -s * .2, 0, s * .4); }
+    else { g.rect(-s * .4, -s * .3, s * .8, s * .6); g.moveTo(-s * .4, -s * .3); g.lineTo(0, s * .05); g.lineTo(s * .4, -s * .3); }
+    g.stroke(); g.restore();
+  }
+  lockBG.width = W * S; lockBG.height = H * S;
+  const l = lockBG.getContext('2d'); l.scale(S, S);
+  const lg = l.createLinearGradient(0, 0, W * .4, H);
+  lg.addColorStop(0, '#1b2a4e'); lg.addColorStop(.55, '#6a3f7d'); lg.addColorStop(1, '#e0905e');
+  l.fillStyle = lg; l.fillRect(0, 0, W, H);
+  const r2 = rng(42);
+  for (let i = 0; i < 26; i++) {
+    const x = r2() * W, y = H * .35 + r2() * H * .65, rad = 12 + r2() * 40;
+    const rg = l.createRadialGradient(x, y, 0, x, y, rad);
+    const col = r2() < .5 ? '255,210,140' : '255,170,190';
+    rg.addColorStop(0, `rgba(${col},${.10 + r2() * .18})`); rg.addColorStop(1, `rgba(${col},0)`);
+    l.fillStyle = rg; l.beginPath(); l.arc(x, y, rad, 0, 6.28); l.fill();
+  }
+  // 写真の低解像度版（読み込み中のぼかし用）
+  for (const k in imgs) {
+    const sm = document.createElement('canvas'); sm.width = 18; sm.height = 24;
+    sm.getContext('2d').drawImage(imgs[k], 0, 0, 18, 24); imgs[k + '_blur'] = sm;
+  }
+}
+
+// ---------- 描画ヘルパ ----------
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function cover(img, x, y, w, h, zoom = 1, fx = .5, fy = .5) {
+  const iw = img.width, ih = img.height, s = Math.max(w / iw, h / ih) * zoom;
+  const dw = iw * s, dh = ih * s;
+  ctx.drawImage(img, x + (w - dw) * fx, y + (h - dh) * fy, dw, dh);
+}
+function contain(img, x, y, w, h, zoom = 1) {
+  const iw = img.width, ih = img.height, s = Math.min(w / iw, h / ih) * zoom;
+  const dw = iw * s, dh = ih * s;
+  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+}
+function text(str, x, y, font, color, align = 'left') { ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'alphabetic'; ctx.fillText(str, x, y); }
+
+function statusBar(dark, t) {
+  const col = dark ? '#fff' : '#fff';
+  text(CFG.clock, 20, 19, F(700, 13), col);
+  // 電波
+  ctx.fillStyle = col;
+  for (let i = 0; i < 4; i++) { rr(W - 92 + i * 5, 15 - (i + 1) * 2.4, 3.4, (i + 1) * 2.4 + 1, 1); ctx.fill(); }
+  // Wi-Fi
+  ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(W - 59, 17, 3 + i * 3.4, -2.36, -0.78); ctx.stroke(); }
+  // 電池
+  ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,.7)'; rr(W - 44, 8, 23, 11.5, 3.2); ctx.stroke();
+  ctx.fillStyle = col; rr(W - 42.3, 9.7, 16, 8.1, 2); ctx.fill(); rr(W - 20, 11.7, 1.8, 4, 1); ctx.fill();
+}
+
+function avatar(x, y, r) {
+  const g = ctx.createLinearGradient(x - r, y - r, x + r, y + r);
+  g.addColorStop(0, '#f7b733'); g.addColorStop(1, '#fc4a1a');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.28); ctx.fill();
+  text(CFG.initial, x, y + r * .36, F(700, r * 1.05), '#fff', 'center');
+}
+
+function header(t) {
+  ctx.fillStyle = C.green; ctx.fillRect(0, 0, W, BODY_TOP);
+  statusBar(false, t);
+  const y = STATUS_H + HEAD_H / 2;
+  // 戻る
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(22, y - 7); ctx.lineTo(14, y); ctx.lineTo(22, y + 7); ctx.moveTo(14, y); ctx.lineTo(27, y); ctx.stroke();
+  avatar(50, y, 18);
+  text(CFG.friend, 76, y - 2, F(700, 16.5), '#fff');
+  let st = 'オンライン';
+  for (const s of STATUS) if (t >= s.a && t < s.b) st = s.s;
+  text(st, 76, y + 15, F(400, 12), 'rgba(255,255,255,.88)');
+  // ビデオ・電話・メニュー
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.9;
+  rr(W - 108, y - 7, 15, 14, 3); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(W - 93, y - 2); ctx.lineTo(W - 86, y - 6); ctx.lineTo(W - 86, y + 6); ctx.lineTo(W - 93, y + 2); ctx.closePath(); ctx.stroke();
+  ctx.save(); ctx.translate(W - 60, y); ctx.beginPath();
+  ctx.moveTo(-7, -7); ctx.quadraticCurveTo(-4, -9, -2, -6); ctx.lineTo(-1, -3); ctx.quadraticCurveTo(-2, -1, -4, 0);
+  ctx.quadraticCurveTo(-1, 4, 2, 4); ctx.quadraticCurveTo(3, 2, 5, 2); ctx.lineTo(8, 3); ctx.quadraticCurveTo(10, 5, 7, 8);
+  ctx.quadraticCurveTo(-2, 10, -8, 0); ctx.quadraticCurveTo(-9, -4, -7, -7); ctx.stroke(); ctx.restore();
+  ctx.fillStyle = '#fff'; for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.arc(W - 22, y + i * 6, 2, 0, 6.28); ctx.fill(); }
+}
+
+function ticks(x, y, blue) {
+  ctx.strokeStyle = blue ? C.tick : '#8696a0'; ctx.lineWidth = 1.4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const dx of [0, 4.5]) { ctx.beginPath(); ctx.moveTo(x + dx, y - 3); ctx.lineTo(x + dx + 2.6, y); ctx.lineTo(x + dx + 8, y - 7); ctx.stroke(); }
+}
+
+function bubbleShape(m) {
+  rr(m.x, m.y, m.w, m.h, 9); ctx.fill();
+  if (m.tail) {
+    ctx.beginPath();
+    if (m.side === 'in') { ctx.moveTo(m.x + 6, m.y); ctx.lineTo(m.x - 7, m.y); ctx.quadraticCurveTo(m.x - 3, m.y + 3, m.x + 2, m.y + 12); }
+    else { ctx.moveTo(m.x + m.w - 6, m.y); ctx.lineTo(m.x + m.w + 7, m.y); ctx.quadraticCurveTo(m.x + m.w + 3, m.y + 3, m.x + m.w - 2, m.y + 12); }
+    ctx.fill();
+  }
+}
+
+function drawMap(x, y, w, h, t) {
+  ctx.save(); rr(x, y, w, h, 7); ctx.clip();
+  ctx.fillStyle = '#e9efe6'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#c7e3b8'; rr(x + 150, y + 10, 70, 45, 8); ctx.fill();
+  ctx.fillStyle = '#a9d3f0'; ctx.beginPath(); ctx.moveTo(x, y + 100); ctx.quadraticCurveTo(x + 60, y + 85, x + 110, y + h); ctx.lineTo(x, y + h); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineCap = 'butt';
+  ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(x - 5, y + 62); ctx.lineTo(x + w + 5, y + 48); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 95, y - 5); ctx.lineTo(x + 120, y + h + 5); ctx.stroke();
+  ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(x + 20, y - 5); ctx.lineTo(x + 45, y + h); ctx.moveTo(x + 180, y + 60); ctx.lineTo(x + 215, y + h); ctx.moveTo(x, y + 25); ctx.lineTo(x + 90, y + 20); ctx.stroke();
+  ctx.strokeStyle = '#f5d48a'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x - 5, y + 62); ctx.lineTo(x + w + 5, y + 48); ctx.stroke();
+  const px = x + w / 2 + 12, py = y + h / 2 + 8;
+  const pulse = ((t * 1.2) % 1);
+  ctx.fillStyle = `rgba(0,168,132,${.35 * (1 - pulse)})`; ctx.beginPath(); ctx.arc(px, py, 6 + pulse * 22, 0, 6.28); ctx.fill();
+  ctx.fillStyle = '#e53935'; ctx.beginPath(); ctx.arc(px, py - 18, 10, Math.PI * .85, Math.PI * 2.15); ctx.lineTo(px, py); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(px, py - 18, 4, 0, 6.28); ctx.fill();
+  ctx.restore();
+}
+
+function drawMsg(m, t) {
+  const p = m.at < 0 ? 1 : seg(t, m.at, m.at + 0.28);
+  if (p <= 0) return;
+  ctx.save();
+  const e = eBack(p);
+  const ax = m.side === 'in' ? m.x : m.x + m.w, ay = m.y + m.h;
+  ctx.globalAlpha = clamp(p * 2);
+  ctx.translate(ax, ay + (1 - eOut(p)) * 14); ctx.scale(lerp(.6, 1, e), lerp(.6, 1, e)); ctx.translate(-ax, -ay);
+  if (m.shake && t > m.at && t < m.at + .6) ctx.translate(Math.sin((t - m.at) * 70) * 3 * (1 - seg(t, m.at, m.at + .6)), 0);
+  ctx.shadowColor = 'rgba(0,0,0,.13)'; ctx.shadowOffsetY = .8; ctx.shadowBlur = .8;
+  ctx.fillStyle = m.side === 'in' ? C.inB : C.outB; bubbleShape(m);
+  ctx.shadowColor = 'transparent';
+  const tsCol = C.sub;
+  if (m.type === 'text') {
+    m.lines.forEach((l, i) => text(l, m.x + PADX, m.y + PADT + 15.5 + i * LH, F(400, FS), C.text));
+    const tx = m.x + m.w - PADX - (m.side === 'out' ? 20 : 0);
+    text(m.ts, tx, m.y + m.h - 6, F(400, 11), tsCol, 'right');
+    if (m.side === 'out') ticks(m.x + m.w - PADX - 15, m.y + m.h - 9, t >= m.read);
+  } else if (m.type === 'photo') {
+    const ix = m.x + 3, iy = m.y + 3, img = imgs[m.img];
+    const lp = seg(t, m.at + .1, m.at + .1 + m.load);
+    ctx.save(); rr(ix, iy, PHOTO_W, PHOTO_H, 7); ctx.clip();
+    ctx.imageSmoothingQuality = 'high';
+    cover(imgs[m.img + '_blur'], ix, iy, PHOTO_W, PHOTO_H);
+    const sharp = seg(lp, .8, 1);
+    if (sharp > 0) { ctx.globalAlpha *= sharp; cover(img, ix, iy, PHOTO_W, PHOTO_H); ctx.globalAlpha = clamp(p * 2); }
+    if (lp < 1) {
+      const a = 1 - seg(lp, .85, 1);
+      ctx.fillStyle = `rgba(0,0,0,${.25 * a})`; ctx.fillRect(ix, iy, PHOTO_W, PHOTO_H);
+      const cx = ix + PHOTO_W / 2, cy = iy + PHOTO_H / 2;
+      ctx.fillStyle = `rgba(0,0,0,${.45 * a})`; ctx.beginPath(); ctx.arc(cx, cy, 22, 0, 6.28); ctx.fill();
+      ctx.strokeStyle = `rgba(255,255,255,${a})`; ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(cx, cy, 17, -Math.PI / 2, -Math.PI / 2 + 6.283 * eOut(lp)); ctx.stroke();
+      ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx - 5, cy - 5); ctx.lineTo(cx + 5, cy + 5); ctx.moveTo(cx + 5, cy - 5); ctx.lineTo(cx - 5, cy + 5); ctx.stroke();
+    }
+    ctx.restore();
+    m.lines.forEach((l, i) => text(l, m.x + PADX, iy + PHOTO_H + 5 + 15.5 + i * LH, F(400, FS), C.text));
+    text(m.ts, m.x + m.w - PADX, m.y + m.h - 6, F(400, 11), tsCol, 'right');
+  } else if (m.type === 'loc') {
+    drawMap(m.x + 3, m.y + 3, PHOTO_W, 130, t);
+    text('📍 ライブ位置情報', m.x + PADX, m.y + 3 + 130 + 8 + 15, F(700, 14.5), C.text);
+    text('ホテルの部屋にいるよ！ここ来て！', m.x + PADX, m.y + 3 + 130 + 8 + 20 + 14, F(400, 13), C.sub);
+    text(m.ts, m.x + m.w - PADX, m.y + m.h - 6, F(400, 11), tsCol, 'right');
+  }
+  ctx.restore();
+}
+
+function inputBar(t) {
+  ctx.fillStyle = C.bg; ctx.fillRect(0, INPUT_Y - 6, W, H - INPUT_Y + 6);
+  const fx = 7, fy = INPUT_Y, fw = 296, fh = 44;
+  ctx.shadowColor = 'rgba(0,0,0,.08)'; ctx.shadowBlur = 2; ctx.shadowOffsetY = 1;
+  ctx.fillStyle = '#fff'; rr(fx, fy, fw, fh, 22); ctx.fill(); ctx.shadowColor = 'transparent';
+  // 絵文字アイコン
+  ctx.strokeStyle = '#8696a0'; ctx.lineWidth = 1.7;
+  ctx.beginPath(); ctx.arc(fx + 22, fy + 22, 9, 0, 6.28); ctx.stroke();
+  ctx.fillStyle = '#8696a0'; ctx.beginPath(); ctx.arc(fx + 19, fy + 19.5, 1.3, 0, 6.28); ctx.arc(fx + 25, fy + 19.5, 1.3, 0, 6.28); ctx.fill();
+  ctx.beginPath(); ctx.arc(fx + 22, fy + 22.5, 4.5, .3, 2.84); ctx.stroke();
+  let typed = '';
+  if (t >= TYPING.a && t < TYPING.send) {
+    const g = graphemes(TYPING.text); const n = Math.ceil(g.length * seg(t, TYPING.a, TYPING.b));
+    typed = g.slice(0, n).join('');
+  }
+  if (typed) {
+    text(typed, fx + 40, fy + 28, F(400, 16), C.text);
+    ctx.font = F(400, 16); const tw = ctx.measureText(typed).width;
+    if (Math.floor(t * 2.5) % 2 === 0) { ctx.fillStyle = C.accent; ctx.fillRect(fx + 41 + tw, fy + 12, 1.6, 20); }
+  } else {
+    text('メッセージ', fx + 40, fy + 28, F(400, 16), '#8696a0');
+    // クリップ・カメラ
+    ctx.save(); ctx.translate(fx + fw - 58, fy + 22); ctx.rotate(-.7); ctx.strokeStyle = '#8696a0'; ctx.lineWidth = 1.7;
+    ctx.beginPath(); ctx.moveTo(-2.5, 6); ctx.lineTo(-2.5, -5); ctx.arc(0, -5, 2.5, Math.PI, 0); ctx.lineTo(2.5, 7); ctx.arc(-.5, 7, 3, 0, Math.PI); ctx.lineTo(-3.5, -4); ctx.stroke(); ctx.restore();
+    rr(fx + fw - 32, fy + 15, 18, 14, 3); ctx.stroke();
+    ctx.beginPath(); ctx.arc(fx + fw - 23, fy + 22, 4, 0, 6.28); ctx.stroke();
+  }
+  // マイク／送信ボタン
+  const bx = W - 29, by = fy + 22;
+  const pressed = t >= TYPING.send - .08 && t < TYPING.send + .12 ? .9 : 1;
+  ctx.save(); ctx.translate(bx, by); ctx.scale(pressed, pressed);
+  ctx.fillStyle = C.accent; ctx.beginPath(); ctx.arc(0, 0, 22, 0, 6.28); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.8;
+  if (typed) {
+    ctx.beginPath(); ctx.moveTo(-7, -8); ctx.lineTo(10, 0); ctx.lineTo(-7, 8); ctx.lineTo(-4, 0); ctx.closePath(); ctx.fill();
+  } else {
+    rr(-3.5, -10, 7, 13, 3.5); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, -1, 7, .1, Math.PI - .1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, 6); ctx.lineTo(0, 10); ctx.stroke();
+  }
+  ctx.restore();
+  // ジェスチャーバー
+  ctx.fillStyle = 'rgba(0,0,0,.75)'; rr(W / 2 - 55, H - 7, 110, 3.5, 2); ctx.fill();
+}
+
+function chatScreen(t) {
+  ctx.drawImage(chatBG, 0, 0, W, H);
+  const sc = scrollAt(t);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, BODY_TOP, W, BODY_BOT - BODY_TOP + 6); ctx.clip();
+  ctx.translate(0, BODY_TOP - sc);
+  // 日付チップ
+  ctx.fillStyle = '#fff'; ctx.shadowColor = 'rgba(0,0,0,.1)'; ctx.shadowBlur = 1; ctx.shadowOffsetY = .5;
+  rr(W / 2 - 24, 12, 48, 24, 8); ctx.fill(); ctx.shadowColor = 'transparent';
+  text('今日', W / 2, 29, F(400, 12.5), C.sub, 'center');
+  for (const m of MSGS) {
+    if (m.y + m.h < sc - 20 || m.y > sc + BODY_H + 40) continue;
+    drawMsg(m, t);
+  }
+  ctx.restore();
+  inputBar(t);
+  header(t);
+}
+
+// ---------- ロック画面 ----------
+function lockScreen(t) {
+  ctx.drawImage(lockBG, 0, 0, W, H);
+  statusBar(true, t);
+  text(CFG.date, W / 2, 92, F(700, 16), 'rgba(255,255,255,.92)', 'center');
+  text(CFG.clock, W / 2, 168, F(700, 78), '#fff', 'center');
+  const n = NOTIFS.filter(a => t >= a).length;
+  NOTIFS.forEach((a, i) => {
+    if (t < a) return;
+    const p = seg(t, a, a + .35), e = eBack(p);
+    const order = n - 1 - i; // 新しいものが上
+    let y = 228 + order * 80;
+    // 前の位置からスライド
+    const nextA = NOTIFS[i + 1];
+    if (nextA !== undefined && t >= nextA) y = lerp(228 + (order - 1) * 80, y, eOut(seg(t, nextA, nextA + .35)));
+    const m = MSGS[i];
+    ctx.save();
+    ctx.globalAlpha = clamp(p * 2.5);
+    ctx.translate(W / 2, y + 36); ctx.scale(lerp(.85, 1, e), lerp(.85, 1, e)); ctx.translate(-W / 2, -(y + 36) + (1 - eOut(p)) * -40);
+    const tapped = i === NOTIFS.length - 1 && t > 3.0 && t < 3.25;
+    if (tapped) { ctx.translate(W / 2, y + 36); ctx.scale(.96, .96); ctx.translate(-W / 2, -(y + 36)); }
+    ctx.fillStyle = 'rgba(245,245,250,.82)'; rr(12, y, W - 24, 72, 20); ctx.fill();
+    // アプリアイコン（汎用のチャットアイコン）
+    ctx.fillStyle = '#25D366'; rr(24, y + 15, 40, 40, 10); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(44, y + 34, 11.5, 0, 6.28); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(35, y + 41); ctx.lineTo(32.5, y + 47); ctx.lineTo(40, y + 44); ctx.fill();
+    ctx.fillStyle = '#25D366'; ctx.beginPath(); ctx.arc(44, y + 34, 8.2, 0, 6.28); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(44, y + 34, 5.5, 0, 6.28); ctx.fill();
+    text(CFG.friend, 76, y + 31, F(700, 15), '#111');
+    text(m.text, 76, y + 53, F(400, 14.5), '#222');
+    text('今', W - 28, y + 31, F(400, 12.5), '#666', 'right');
+    ctx.restore();
+  });
+  // スワイプ案内
+  text('⌃', W / 2, H - 44, F(400, 18), 'rgba(255,255,255,.6)', 'center');
+  ctx.fillStyle = 'rgba(255,255,255,.85)'; rr(W / 2 - 55, H - 7, 110, 3.5, 2); ctx.fill();
+}
+
+// ---------- 写真ビューア ----------
+function photoRect(m, sc) { return {x: m.x + 3, y: BODY_TOP - sc + m.y + 3, w: PHOTO_W, h: PHOTO_H}; }
+function viewer(t, v) {
+  const sc = scrollAt(t);
+  const openP = eInOut(seg(t, v.open, v.open + .32));
+  const closeP = eInOut(seg(t, v.close, v.close + .3));
+  const k = openP * (1 - closeP);
+  if (k <= 0) return;
+  // どの写真を表示中か
+  let shot = v.shots[0], si = 0;
+  v.shots.forEach((s, i) => { if (t >= s.from) { shot = s; si = i; } });
+  const m = MSGS[shot.m], img = imgs[m.img];
+  ctx.fillStyle = `rgba(0,0,0,${k})`; ctx.fillRect(0, 0, W, H);
+  const r0 = photoRect(m, sc);
+  const full = {x: 0, y: 64, w: W, h: H - 64 - 70};
+  // スワイプ切替
+  let swipeX = 0;
+  if (si > 0) { const sp = eInOut(seg(t, shot.from, shot.from + .35)); swipeX = (1 - sp) * W; }
+  const zoom = 1 + .06 * seg(t, shot.from + .3, (v.shots[si + 1] || {from: v.close}).from);
+  const rx = lerp(r0.x, full.x, k), ry = lerp(r0.y, full.y, k), rw = lerp(r0.w, full.w, k), rh = lerp(r0.h, full.h, k);
+  ctx.save();
+  rr(rx, ry, rw, rh, lerp(7, 0, k)); ctx.clip();
+  if (si > 0 && swipeX > 0) {
+    const pm = MSGS[v.shots[si - 1].m];
+    ctx.save(); ctx.translate(swipeX - W, 0); contain(imgs[pm.img], full.x, full.y, full.w, full.h, 1.06); ctx.restore();
+  }
+  ctx.translate(swipeX, 0);
+  // 開閉中は cover → contain に寄せる
+  if (k < 1) cover(img, rx, ry, rw, rh); else contain(img, rx, ry, rw, rh, zoom);
+  ctx.restore();
+  if (k > .6) {
+    ctx.globalAlpha = seg(k, .6, 1);
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(0, 0, W, 64);
+    statusBar(true, t);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+    const y = 46; ctx.beginPath(); ctx.moveTo(22, y - 7); ctx.lineTo(14, y); ctx.lineTo(22, y + 7); ctx.moveTo(14, y); ctx.lineTo(27, y); ctx.stroke();
+    text(CFG.friend, 42, y - 1, F(700, 15), '#fff');
+    text('今日 ' + m.ts, 42, y + 15, F(400, 11.5), 'rgba(255,255,255,.8)');
+    if (m.caption) {
+      ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fillRect(0, H - 70, W, 70);
+      text(m.caption, W / 2, H - 34, F(400, 15), '#fff', 'center');
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+// タップの波紋
+function tapFx(t, x, y, a) {
+  const p = seg(t, a, a + .4); if (p <= 0 || p >= 1) return;
+  ctx.fillStyle = `rgba(255,255,255,${.55 * (1 - p)})`; ctx.beginPath(); ctx.arc(x, y, 8 + 26 * eOut(p), 0, 6.28); ctx.fill();
+  ctx.fillStyle = `rgba(160,160,160,${.5 * (1 - p)})`; ctx.beginPath(); ctx.arc(x, y, 14, 0, 6.28); ctx.fill();
+}
+
+// ---------- メイン ----------
+const CHAT_IN = 3.2;
+function renderFrame(t) {
+  ctx.setTransform(S, 0, 0, S, 0, 0);
+  ctx.globalAlpha = 1; ctx.shadowColor = 'transparent'; ctx.filter = 'none';
+  // 揺れ（スパム時）
+  let shake = 0;
+  MSGS.forEach(m => { if (m.shake && t > m.at && t < m.at + .5) shake = Math.sin((t - m.at) * 60) * 4 * (1 - seg(t, m.at, m.at + .5)); });
+  ctx.save(); ctx.translate(shake, 0);
+  const slide = eOut(seg(t, CHAT_IN, CHAT_IN + .45));
+  if (slide < 1) { lockScreen(t); tapFx(t, W / 2, 228 + 36, 3.0); }
+  if (slide > 0) {
+    ctx.save(); ctx.translate(0, (1 - slide) * H);
+    chatScreen(Math.max(t, CHAT_IN));
+    ctx.restore();
+  }
+  for (const v of VIEWER) {
+    if (t >= v.tap && t < v.open + .3) {
+      const m = MSGS[v.shots[0].m], r = photoRect(m, scrollAt(t));
+      tapFx(t, r.x + r.w / 2, r.y + r.h / 2, v.tap);
+    }
+    if (t >= v.open && t < v.close + .35) viewer(t, v);
+  }
+  ctx.restore();
+}
+
+// 効果音のタイミング一覧（render.js が読む）
+function sfxList() {
+  const L = [];
+  NOTIFS.forEach(a => L.push({t: a, s: 'notif'}));
+  L.push({t: 3.0, s: 'tap'});
+  MSGS.forEach(m => { if (m.at >= 0) L.push({t: m.at, s: m.side === 'out' ? 'send' : 'pop'}); });
+  VIEWER.forEach(v => { L.push({t: v.tap, s: 'tap'}); v.shots.slice(1).forEach(s => L.push({t: s.from, s: 'swipe'})); });
+  const g = graphemes(TYPING.text);
+  g.forEach((_, i) => L.push({t: TYPING.a + (TYPING.b - TYPING.a) * i / g.length, s: 'key'}));
+  MSGS.forEach(m => { if (m.shake) L.push({t: m.at, s: 'buzz'}); });
+  return L.sort((a, b) => a.t - b.t);
+}
+
+window.CUTS = CUTS; window.DURATION = DURATION; window.renderFrame = renderFrame; window.sfxList = sfxList;
+
+(async () => {
+  if (location.search.includes('capture')) document.body.classList.add('capture');
+  await Promise.all(Object.entries(PHOTOS).map(([k, s]) => loadImg(k, s)));
+  await Promise.all([400, 700, 900].map(w => Promise.all([
+    document.fonts.load(`${w} 16px JP`, 'あ漢カ'), document.fonts.load(`${w} 16px JP`, 'Aa1¡')])));
+  await document.fonts.load('16px "Noto Color Emoji"', '😱');
+  layout(); prerender(); renderFrame(0);
+  window.READY = true;
+  // プレビュー用再生
+  let playing = false, t0 = 0, start = 0;
+  const tc = document.getElementById('tc');
+  document.getElementById('play').onclick = () => { playing = !playing; start = performance.now() - t0 * 1000; if (playing) loop(); };
+  function loop() { if (!playing) return; t0 = (performance.now() - start) / 1000; if (t0 > DURATION) t0 = 0, start = performance.now(); renderFrame(t0); tc.textContent = t0.toFixed(2); requestAnimationFrame(loop); }
+})();
+</script>
+</body>
+</html>
